@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { collection, doc, onSnapshot } from "firebase/firestore";
 import { db } from "./firebase";
 import type { QueueNumber, QueueState, User } from "./types";
+import { getTicketStage, mapStageProgress } from "./stages";
 
-function mapQueueNumber(id: string, data: any): QueueNumber {
+/** Mapper Firestore -> QueueNumber, partagé par les hooks et l'écran public. */
+export function mapQueueNumber(id: string, data: any): QueueNumber {
   return {
     id,
     number: data.number,
@@ -16,6 +18,11 @@ function mapQueueNumber(id: string, data: any): QueueNumber {
     completedAt: data.completedAt?.toDate() || null,
     serviceDurationSeconds: data.serviceDurationSeconds || null,
     priorityAt: data.priorityAt?.toDate?.() || null,
+    // Anciens documents sans `stage` : voir getTicketStage()
+    stage: getTicketStage({ stage: data.stage, status: data.status }),
+    radiology: mapStageProgress(data.radiology),
+    laboratory: mapStageProgress(data.laboratory),
+    journeyCompletedAt: data.journeyCompletedAt?.toDate?.() || null,
   };
 }
 
@@ -74,11 +81,22 @@ export function useQueueNumbers() {
 /**
  * Historique temps réel des tickets archivés lors des resets (`queue_history`).
  * Sert uniquement aux statistiques : à combiner avec useQueueNumbers().
+ *
+ * Cette collection grossit sans limite et chaque abonnement la relit en entier
+ * (quota Firestore) : ne passer `enabled` à true que lorsque les statistiques
+ * sont affichées. Une fois ouvert, l'abonnement est conservé jusqu'au
+ * démontage de la page, pour ne pas tout relire à chaque changement d'onglet.
  */
-export function useQueueHistory() {
+export function useQueueHistory(enabled: boolean) {
   const [history, setHistory] = useState<QueueNumber[]>([]);
+  const [activated, setActivated] = useState(enabled);
 
   useEffect(() => {
+    if (enabled) setActivated(true);
+  }, [enabled]);
+
+  useEffect(() => {
+    if (!activated) return;
     return onSnapshot(
       collection(db, "queue_history"),
       (snapshot) => {
@@ -92,7 +110,7 @@ export function useQueueHistory() {
         console.error("[useQueueHistory] Firestore listen error:", error);
       },
     );
-  }, []);
+  }, [activated]);
 
   return history;
 }

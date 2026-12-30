@@ -15,6 +15,12 @@ import {
 } from "firebase/firestore";
 import { db } from "./firebase";
 import type { QueueNumber, QueueState } from "./types";
+import {
+  NEXT_STAGE,
+  STAGE_LABELS,
+  getTicketStage,
+  stageEntryPayload,
+} from "./stages";
 
 const QUEUE_NUMBERS_COLLECTION = "queue_numbers";
 const QUEUE_STATE_COLLECTION = "queue_state";
@@ -82,6 +88,7 @@ export async function addNumberToQueue(
     number,
     block: block?.toLowerCase(),
     status: "waiting",
+    stage: "registration",
     assistantId: null,
     assistantName: null,
     createdAt: Timestamp.now(),
@@ -166,7 +173,13 @@ export async function getQueueState(): Promise<QueueState | null> {
 export async function getNextWaitingNumber(
   block?: string,
 ): Promise<QueueNumber | null> {
-  const querySnapshot = await getDocs(collection(db, QUEUE_NUMBERS_COLLECTION));
+  // Filtre sur un seul champ : pas d'index composite, et moins de lectures
+  const querySnapshot = await getDocs(
+    query(
+      collection(db, QUEUE_NUMBERS_COLLECTION),
+      where("status", "==", "waiting"),
+    ),
+  );
   const blockNorm = block?.toLowerCase() ?? "";
 
   const waitingNumbers = querySnapshot.docs
@@ -228,8 +241,12 @@ export async function callNextNumber(
     blockNorm === "block a" ? "A" : blockNorm === "block b" ? "B" : null;
 
   // 1. Photo des tickets du bloc (les transactions client ne font pas de requêtes)
+  // Les tickets terminés sont exclus pour économiser le quota de lectures.
   const allNumbersSnapshot = await getDocs(
-    collection(db, QUEUE_NUMBERS_COLLECTION),
+    query(
+      collection(db, QUEUE_NUMBERS_COLLECTION),
+      where("status", "in", ["waiting", "current"]),
+    ),
   );
   const allBlockNumbers = allNumbersSnapshot.docs
     .map((d) => ({
@@ -304,9 +321,11 @@ export async function callNextNumber(
             if (!snap.exists() || snap.data().status !== "current") return;
             if (snap.data().assistantId !== assistantId) return;
             const prev = snap.data();
+            // Fin de l'enregistrement : le ticket passe en file Radiologie
             const update: Record<string, any> = {
               status: "completed",
               completedAt: now,
+              ...stageEntryPayload(NEXT_STAGE.registration, now),
             };
             if (prev.calledAt?.toMillis && prev.serviceDurationSeconds == null) {
               update.serviceDurationSeconds = Math.floor(
@@ -409,9 +428,11 @@ export async function completeCurrentNumber(block?: string): Promise<void> {
         return ((d.data().block as string) || "").toLowerCase() === blockNorm;
       }) ?? querySnapshot.docs[0];
 
+    const now = Timestamp.now();
     await updateDoc(doc(db, QUEUE_NUMBERS_COLLECTION, docToComplete.id), {
       status: "completed",
-      completedAt: Timestamp.now(),
+      completedAt: now,
+      ...stageEntryPayload(NEXT_STAGE.registration, now),
     });
   }
 
@@ -434,6 +455,46 @@ export async function completeCurrentNumber(block?: string): Promise<void> {
   }
 
   await setDoc(stateRef, updatePayload, { merge: true });
+}
+
+/**
+ * Termine explicitement le ticket en cours d'un box d'enregistrement et le
+ * transfère dans la file Radiologie (statut "prêt / en attente Radio").
+ * Transactionnel : refusé si le ticket n'est plus "current" pour ce box
+ * (déjà terminé, repris par un autre box...), ce qui évite tout doublon.
+ */
+export async function completeRegistrationTicket(
+  ticketId: string,
+  assistantId: string,
+): Promise<void> {
+  const ref = doc(db, QUEUE_NUMBERS_COLLECTION, ticketId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Ticket introuvable.");
+    const data = snap.data();
+    if (
+      data.status !== "current" ||
+      data.assistantId !== assistantId ||
+      getTicketStage({ stage: data.stage, status: data.status }) !==
+        "registration"
+    ) {
+      throw new Error(
+        "Ce ticket n'est plus en cours à votre box (déjà terminé ?).",
+      );
+    }
+    const now = Timestamp.now();
+    const update: Record<string, any> = {
+      status: "completed",
+      completedAt: now,
+      ...stageEntryPayload(NEXT_STAGE.registration, now),
+    };
+    if (data.calledAt?.toMillis && data.serviceDurationSeconds == null) {
+      update.serviceDurationSeconds = Math.floor(
+        (now.toMillis() - data.calledAt.toMillis()) / 1000,
+      );
+    }
+    tx.update(ref, update);
+  });
 }
 
 /**
@@ -470,11 +531,36 @@ export async function setTicketPriority(
   block: "block a" | "block b",
 ): Promise<QueueNumber> {
   const blockNorm = block.toLowerCase();
-  const snapshot = await getDocs(collection(db, QUEUE_NUMBERS_COLLECTION));
-  const sameNumber = snapshot.docs.filter(
-    (d) =>
-      Number(d.data().number) === number && d.data().status !== "completed",
+  const snapshot = await getDocs(
+    query(
+      collection(db, QUEUE_NUMBERS_COLLECTION),
+      where("number", "==", number),
+    ),
   );
+  // Tickets de ce numéro encore dans le circuit (toutes étapes confondues)
+  const inCircuit = snapshot.docs.filter(
+    (d) =>
+      Number(d.data().number) === number &&
+      getTicketStage({ stage: d.data().stage, status: d.data().status }) !==
+        "done",
+  );
+
+  // Déjà sorti de l'enregistrement : pas de doublon dans une autre file
+  const downstream = inCircuit.find(
+    (d) =>
+      getTicketStage({ stage: d.data().stage, status: d.data().status }) !==
+      "registration",
+  );
+  if (downstream) {
+    const stage = getTicketStage({
+      stage: downstream.data().stage,
+      status: downstream.data().status,
+    });
+    throw new Error(
+      `Le ticket ${formatNumberToCode(number)} est déjà en ${STAGE_LABELS[stage].fr}.`,
+    );
+  }
+  const sameNumber = inCircuit;
 
   const inOtherBlock = sameNumber.find(
     (d) => ((d.data().block as string) || "").toLowerCase() !== blockNorm,
@@ -502,6 +588,7 @@ export async function setTicketPriority(
       number,
       block: blockNorm,
       status: "waiting",
+      stage: "registration",
       assistantId: null,
       assistantName: null,
       createdAt: now,

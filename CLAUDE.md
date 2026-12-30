@@ -25,13 +25,21 @@ Firebase config lives in `lib/firebase.ts` and reads `NEXT_PUBLIC_FIREBASE_*` va
 ## Architecture
 
 ### Routing / roles
-- `/` — redirect-only page; sends `admin` role to `/admin`, everyone else to `/assistant`.
-- `/login` — single login entry point for all roles. On an already-authenticated visit it redirects: `admin`/`dispatching` → `/admin`, everyone else → `/assistant`.
+- `/` — redirect-only page; sends each role to its home via `getHomePath()` (`lib/utils.ts`): `admin`/`dispatching` → `/admin`, `radiology` → `/radiology`, `laboratory` → `/laboratory`, everyone else → `/assistant`.
+- `/login` — single login entry point for all roles. After sign-in it goes to `/`; an already-authenticated visit redirects with `getHomePath()`.
 - `/assistant` — dashboard for calling/completing queue numbers.
 - `/admin` — assistant account management + queue administration. Also used by the `dispatching` role (a restricted admin-like role — check `isDispatching` checks in `app/admin/page.tsx` before changing permissions there).
-- `/display` — public, unauthenticated real-time screen showing current/next numbers and assistant status.
+- `/radiology`, `/laboratory` — operator workstations for the downstream stages (both render `components/stage-workstation.tsx`).
+- `/display` — public, unauthenticated real-time screen showing all four zones (registration Block A/B, Radiology, Laboratory) with voice announcements.
 
-There are three `UserRole`s (`lib/types.ts`): `admin`, `assistant`, `dispatching`. `dispatching` was added after the original two-role design in `README.md`/`FIREBASE_SETUP.md` — those docs are stale on this point; treat `lib/types.ts` and `app/admin/page.tsx` as the source of truth for role behavior.
+There are five `UserRole`s (`lib/types.ts`): `admin`, `assistant`, `dispatching`, `radiology`, `laboratory`. `README.md` is stale on roles; treat `lib/types.ts`, `getHomePath()` (`lib/utils.ts`) and `app/admin/page.tsx` as the source of truth for role behavior.
+
+### Patient journey (stages)
+Each `queue_numbers` doc is one ticket moving through `registration → radiology → laboratory → done`; `stage` names the single stage where it is active (pure helpers in `lib/stages.ts`, downstream mutations in `lib/stage-service.ts`).
+- The legacy fields (`status`, `assistantId`, `calledAt`, `priorityAt`, ...) describe the **registration** stage only. A ticket with `status: "completed"` may still be active in radiology/laboratory — use `isTicketInCircuit()` / `getTicketStage()`, never `status !== "completed"`, to know whether a number is still in use.
+- Radiology/laboratory state lives in nested `radiology` / `laboratory` maps (`StageProgress`). Their call order is `compareStageWaitingOrder()` (priority, then arrival in the stage via `queuedAt`), not ticket number.
+- Every stage transition is a Firestore transaction that re-reads the ticket and checks stage + status; completing a stage writes `stageEntryPayload(NEXT_STAGE[...])` atomically. Registration completion happens both in `completeRegistrationTicket()` and implicitly in `callNextNumber()` when a box closes its previous ticket.
+- Legacy docs without `stage` are interpreted on read (`getTicketStage()`); no data migration.
 
 ### Two-block queue system
 The queue is partitioned into two independent blocks, `"block a"` and `"block b"`, each with its own current/next ticket pointer. This is layered on top of a single-block legacy shape:

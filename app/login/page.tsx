@@ -18,6 +18,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/lib/auth-context";
 import Image from "next/image";
 import images from "@/assets/pictures";
+import { getHomePath } from "@/lib/utils";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -29,8 +30,7 @@ export default function LoginPage() {
 
   // Redirect if already logged in
   if (user) {
-    const hasAdminAccess = user.role === "admin" || user.role === "dispatching";
-    router.push(hasAdminAccess ? "/admin" : "/assistant");
+    router.push(getHomePath(user.role));
     return null;
   }
 
@@ -51,7 +51,8 @@ export default function LoginPage() {
       toast({ title: "Success", description: "Login successful" });
 
       setTimeout(() => {
-        window.location.href = "/admin";
+        // "/" redirige vers la page du rôle (admin, box, radiologie, labo)
+        window.location.href = "/";
       }, 500);
     } catch (error: any) {
       const messages: Record<string, string> = {

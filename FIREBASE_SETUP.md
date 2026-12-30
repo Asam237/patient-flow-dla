@@ -136,26 +136,71 @@ NEXT_PUBLIC_FIREBASE_APP_ID=votre_app_id
   id: string (UID de l'utilisateur Firebase Auth)
   email: string
   name: string
-  role: 'admin' | 'assistant'
+  role: 'admin' | 'assistant' | 'dispatching' | 'radiology' | 'laboratory'
   color: string (code hexadécimal, pour les assistants uniquement)
+  block: 'block a' | 'block b' (assistants d'enregistrement)
   isActive: boolean
   createdAt: Timestamp
 }
 ```
 
 ### Collection: `queue_numbers`
+
+Un document par ticket, qui traverse le parcours patient dans l'ordre :
+**Enregistrement → Radiologie → Laboratoire → Terminé**. Le champ `stage`
+désigne l'unique étape où le ticket est actif : un ticket ne peut pas être
+dans deux files à la fois, ni sauter une étape (transitions faites en
+transaction dans `lib/queue-service.ts` et `lib/stage-service.ts`).
+
 ```
 {
   id: string (auto-généré)
   number: number
+  block: 'block a' | 'block b'
+  stage: 'registration' | 'radiology' | 'laboratory' | 'done'
+
+  // Étape Enregistrement (champs historiques)
   status: 'waiting' | 'current' | 'completed'
   assistantId: string | null (UID de l'utilisateur)
   assistantName: string | null
   createdAt: Timestamp
   calledAt: Timestamp | null
   completedAt: Timestamp | null
+  serviceDurationSeconds: number | null
+  priorityAt: Timestamp | null
+
+  // Étapes aval : présents dès que le ticket y est entré
+  radiology: StageProgress | null
+  laboratory: StageProgress | null
+  journeyCompletedAt: Timestamp | null   // fin du parcours (sortie du labo)
+}
+
+StageProgress {
+  status: 'waiting' | 'called' | 'in_progress' | 'completed'
+  queuedAt: Timestamp        // entrée dans la file de l'étape (ordre FIFO)
+  calledAt: Timestamp | null // chaque (r)appel le met à jour -> annonce écran
+  startedAt: Timestamp | null
+  completedAt: Timestamp | null
+  operatorId: string | null
+  operatorName: string | null
+  priorityAt: Timestamp | null
+  serviceDurationSeconds: number | null
 }
 ```
+
+Transitions :
+- fin d'enregistrement (bouton « Terminer → Radiologie » ou appel du client
+  suivant par le box) : `status = completed`, `stage = radiology`,
+  `radiology.status = waiting` ;
+- fin de radiologie : `radiology.status = completed`, `stage = laboratory`,
+  `laboratory.status = waiting` ;
+- fin de laboratoire : `laboratory.status = completed`, `stage = done`.
+
+**Migration** : aucune migration de données n'est nécessaire. Les documents
+existants sans `stage` sont interprétés à la lecture (`getTicketStage()`,
+`lib/stages.ts`) : `status = completed` ⇒ parcours terminé (ils n'arrivent
+pas en Radiologie), sinon étape Enregistrement. Aucune nouvelle règle de
+sécurité ni aucun index composite n'est requis.
 
 ### Collection: `queue_state`
 Document ID: `current`
@@ -196,6 +241,20 @@ Document ID: `current`
   - Voir l'état actuel et le prochain numéro
   - Supprimer des numéros individuels
   - Réinitialiser toute la file
+
+### Interfaces Radiologie (`/radiology`) et Laboratoire (`/laboratory`)
+
+**Accès** : comptes de rôle `radiology` / `laboratory` (créés depuis Team
+Management) et admin. Le numéro du poste annoncé est lu dans le nom du
+compte (ex. « Radio 2 » ⇒ « poste numéro 2 »).
+
+- File des tickets prêts (terminés à l'étape précédente), prioritaires
+  d'abord puis par ordre d'arrivée dans l'étape
+- Appeler le suivant / un ticket précis, rappeler, « Patient présent —
+  démarrer », terminer (transfert vers l'étape suivante), « Absent — remettre
+  en file » (fin de file)
+- Mise en priorité / retrait de priorité d'un ticket en attente
+- Historique récent des passages terminés
 
 ### Interface Assistant (`/assistant`)
 

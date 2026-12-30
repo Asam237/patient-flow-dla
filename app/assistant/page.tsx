@@ -5,8 +5,10 @@ import { useRouter } from "next/navigation";
 import {
   callNextNumber,
   compareWaitingOrder,
+  completeRegistrationTicket,
   formatNumberToCode,
 } from "@/lib/queue-service";
+import { STAGE_LABELS, getTicketStage } from "@/lib/stages";
 import {
   useQueueHistory,
   useQueueNumbers,
@@ -32,6 +34,7 @@ import {
   Monitor,
   ChevronRight,
   PhoneCall,
+  CheckCircle2,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { motion, AnimatePresence } from "framer-motion";
@@ -41,8 +44,6 @@ export default function AssistantPage() {
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
   const queueNumbers = useQueueNumbers();
-  // Tickets archivés lors des resets : conservés pour les statistiques
-  const queueHistory = useQueueHistory();
   const assistants = useUsers();
   const [loading, setLoading] = useState(false);
   const [callingId, setCallingId] = useState<string | null>(null);
@@ -54,6 +55,8 @@ export default function AssistantPage() {
   const [activeTab, setActiveTab] = useState<"dashboard" | "analytics">(
     "dashboard",
   );
+  // Tickets archivés lors des resets : lus seulement si les stats sont ouvertes
+  const queueHistory = useQueueHistory(activeTab === "analytics");
 
   useEffect(() => {
     if (!authLoading && (!user || user.role !== "assistant")) {
@@ -143,6 +146,30 @@ export default function AssistantPage() {
       toast({
         title: "Error",
         description: error.message || "Failed to call next number",
+        variant: "destructive",
+      });
+    } finally {
+      callInFlightRef.current = false;
+      setLoading(false);
+    }
+  }
+
+  // Fin de l'enregistrement : le ticket passe en file Radiologie.
+  // (Appeler le client suivant termine aussi le ticket en cours.)
+  async function handleCompleteCurrent() {
+    if (!user || !myCurrentTicket || callInFlightRef.current) return;
+    callInFlightRef.current = true;
+    try {
+      setLoading(true);
+      await completeRegistrationTicket(myCurrentTicket.id, user.id);
+      toast({
+        title: "Enregistrement terminé",
+        description: `Le ticket ${formatNumberToCode(myCurrentTicket.number)} est transféré en ${STAGE_LABELS.radiology.fr}.`,
+      });
+    } catch (error: any) {
+      toast({
+        title: "Error",
+        description: error.message || "Impossible de terminer le ticket.",
         variant: "destructive",
       });
     } finally {
@@ -355,6 +382,18 @@ export default function AssistantPage() {
                         ? "No Tickets Waiting"
                         : "Call Next Client"}
                   </Button>
+                  {myCurrentTicket && (
+                    <Button
+                      onClick={handleCompleteCurrent}
+                      disabled={isCalling}
+                      variant="outline"
+                      className="w-full h-14 mt-3 text-base font-bold rounded-2xl border-orange-200 text-orange-700 hover:bg-orange-50"
+                    >
+                      <CheckCircle2 className="w-5 h-5 mr-2" />
+                      Terminer {formatNumberToCode(myCurrentTicket.number)} →{" "}
+                      {STAGE_LABELS.radiology.fr}
+                    </Button>
+                  )}
                 </CardContent>
               </Card>
             </div>
@@ -390,6 +429,7 @@ export default function AssistantPage() {
                           const isCurrent = num.status === "current";
                           const isWaiting = num.status === "waiting";
                           const isCompleted = num.status === "completed";
+                          const stage = getTicketStage(num);
 
                           return (
                             <motion.div
@@ -422,6 +462,14 @@ export default function AssistantPage() {
                                         ? "Waiting"
                                         : "Done"}
                                   </Badge>
+                                  {isCompleted && stage !== "done" && (
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[10px] w-fit uppercase px-1.5 py-0"
+                                    >
+                                      → {STAGE_LABELS[stage].fr}
+                                    </Badge>
+                                  )}
                                   {isWaiting && num.priorityAt && (
                                     <Badge className="text-[10px] w-fit uppercase px-1.5 py-0 border-none bg-red-600">
                                       Prioritaire

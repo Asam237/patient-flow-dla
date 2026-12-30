@@ -20,6 +20,9 @@ import app, { auth, db } from "./firebase";
 import type { User, UserRole } from "./types";
 
 const USERS_COLLECTION = "users";
+
+/** Rôles créables depuis l'administration (tous sauf admin). */
+export type StaffRole = Exclude<UserRole, "admin">;
 const SECONDARY_APP_NAME = "account-creation";
 
 /**
@@ -50,7 +53,7 @@ export async function createAssistantAccount(
   name: string,
   color: any,
   startNumber?: number,
-  role: "assistant" | "dispatching" = "assistant",
+  role: StaffRole = "assistant",
 ): Promise<User> {
   const secondaryApp = getSecondaryApp();
   const secondaryAuth = getAuth(secondaryApp);
@@ -93,7 +96,7 @@ export async function createAssistantAccount(
 
 export interface UserAccountUpdate {
   name?: string;
-  role?: "assistant" | "dispatching";
+  role?: StaffRole;
   color?: string;
   block?: "block a" | "block b";
   startNumber?: number;

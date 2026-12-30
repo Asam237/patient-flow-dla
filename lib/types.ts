@@ -1,4 +1,41 @@
-export type UserRole = "admin" | "assistant" | "dispatching";
+export type UserRole =
+  | "admin"
+  | "assistant"
+  | "dispatching"
+  | "radiology"
+  | "laboratory";
+
+/**
+ * Étapes du parcours patient, dans l'ordre :
+ * Enregistrement -> Radiologie -> Laboratoire -> Terminé.
+ * Un ticket n'est actif que dans UNE étape à la fois (champ `stage`).
+ */
+export type ServiceStage = "registration" | "radiology" | "laboratory" | "done";
+
+/** Étapes situées après l'enregistrement, gérées par un sous-état dédié. */
+export type DownstreamStage = "radiology" | "laboratory";
+
+/**
+ * Statut d'un ticket dans une étape aval :
+ * waiting (prêt / en attente) -> called (appelé, annoncé à l'écran)
+ * -> in_progress (patient pris en charge) -> completed.
+ */
+export type StageStatus = "waiting" | "called" | "in_progress" | "completed";
+
+/** Passage d'un ticket dans une étape aval (Radiologie ou Laboratoire). */
+export interface StageProgress {
+  status: StageStatus;
+  /** Entrée dans la file de l'étape (ordre FIFO de l'étape). */
+  queuedAt: Date;
+  calledAt?: Date | null;
+  startedAt?: Date | null;
+  completedAt?: Date | null;
+  operatorId?: string | null;
+  operatorName?: string | null;
+  /** Mise en priorité dans la file de l'étape. */
+  priorityAt?: Date | null;
+  serviceDurationSeconds?: number | null;
+}
 
 export interface User {
   id: string;
@@ -25,6 +62,16 @@ export interface QueueNumber {
   serviceDurationSeconds?: number;
   /** Date de mise en priorité : un ticket "waiting" prioritaire passe devant la file FIFO. */
   priorityAt?: Date | null;
+  /**
+   * Étape active du parcours. Les champs `status`, `assistantId`, `calledAt`,
+   * `completedAt`, `priorityAt` ci-dessus décrivent l'étape d'enregistrement.
+   * Absent sur les anciens documents : voir getTicketStage() (lib/stages.ts).
+   */
+  stage?: ServiceStage;
+  radiology?: StageProgress | null;
+  laboratory?: StageProgress | null;
+  /** Fin du parcours complet (sortie du laboratoire). */
+  journeyCompletedAt?: Date | null;
 }
 
 export interface QueueState {

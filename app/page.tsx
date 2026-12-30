@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { Loader2 } from "lucide-react";
+import { getHomePath } from "@/lib/utils";
 
 export default function HomePage() {
   const router = useRouter();
@@ -12,11 +13,7 @@ export default function HomePage() {
   useEffect(() => {
     if (!loading) {
       if (user) {
-        if (user.role === "admin") {
-          router.push("/admin");
-        } else {
-          router.push("/assistant");
-        }
+        router.push(getHomePath(user.role));
       } else {
         router.push("/login");
       }

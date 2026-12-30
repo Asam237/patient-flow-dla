@@ -23,7 +23,17 @@ import {
   deleteAssistant,
   updateUserAccount,
   signOut,
+  type StaffRole,
 } from "@/lib/auth-service";
+import {
+  DOWNSTREAM_STAGES,
+  STAGE_LABELS,
+  getStageWaitingQueue,
+  getTicketStage,
+  isStageActiveStatus,
+  isTicketInCircuit,
+  ticketsInStage,
+} from "@/lib/stages";
 import { useAuth } from "@/lib/auth-context";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -77,6 +87,107 @@ import {
 } from "@/components/ui/alert-dialog";
 
 type Block = "block a" | "block b";
+
+const STAFF_ROLES: StaffRole[] = [
+  "assistant",
+  "dispatching",
+  "radiology",
+  "laboratory",
+];
+const ROLE_LABELS: Record<StaffRole, string> = {
+  assistant: "Box",
+  dispatching: "Dispatching",
+  radiology: "Radiologie",
+  laboratory: "Laboratoire",
+};
+
+/**
+ * Vue d'ensemble temps réel des étapes Radiologie / Laboratoire :
+ * tickets en cours par poste, prochain ticket et nombre en attente.
+ */
+function StageOverview({ queueNumbers }: { queueNumbers: QueueNumber[] }) {
+  const doneCount = queueNumbers.filter(
+    (n) => getTicketStage(n) === "done",
+  ).length;
+  return (
+    <Card className="border-none shadow-xl shadow-indigo-900/5 bg-white overflow-hidden rounded-3xl">
+      <CardHeader className="bg-slate-50/50 border-b border-slate-100">
+        <CardTitle className="text-slate-800 text-lg flex items-center gap-2">
+          <Circle className="w-2 h-2 fill-green-500 text-green-500" />
+          Parcours patient — Radiologie &amp; Laboratoire
+        </CardTitle>
+        <CardDescription>
+          Enregistrement → Radiologie → Laboratoire. {doneCount} parcours
+          terminé{doneCount > 1 ? "s" : ""}.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="pt-6 grid md:grid-cols-2 gap-6">
+        {DOWNSTREAM_STAGES.map((stage) => {
+          const waiting = getStageWaitingQueue(queueNumbers, stage);
+          const active = ticketsInStage(queueNumbers, stage).filter((t) =>
+            isStageActiveStatus(t.progress.status),
+          );
+          const isRadio = stage === "radiology";
+          return (
+            <div
+              key={stage}
+              className={`p-6 rounded-[2rem] border ${
+                isRadio
+                  ? "bg-orange-50/50 border-orange-100"
+                  : "bg-emerald-50/50 border-emerald-100"
+              }`}
+            >
+              <div className="flex items-center justify-between mb-4">
+                <p
+                  className={`text-xs font-bold uppercase tracking-widest ${
+                    isRadio ? "text-orange-600" : "text-emerald-600"
+                  }`}
+                >
+                  {STAGE_LABELS[stage].fr}
+                </p>
+                <Badge variant="outline" className="bg-white">
+                  {waiting.length} en attente
+                </Badge>
+              </div>
+              <div className="flex flex-wrap gap-2 min-h-[2.5rem]">
+                {active.length === 0 ? (
+                  <span className="text-sm text-slate-400">
+                    Aucun patient en cours
+                  </span>
+                ) : (
+                  active.map((t) => (
+                    <span
+                      key={t.id}
+                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white border border-slate-100 text-sm"
+                    >
+                      <strong className="text-slate-900">
+                        {formatNumberToCode(t.number)}
+                      </strong>
+                      <span className="text-slate-500">
+                        {t.progress.operatorName || "Poste"}
+                      </span>
+                    </span>
+                  ))
+                )}
+              </div>
+              <p className="mt-4 text-sm text-slate-600">
+                Suivant :{" "}
+                <strong>
+                  {waiting[0] ? formatNumberToCode(waiting[0].number) : "--"}
+                </strong>
+                {waiting[0]?.progress.priorityAt && (
+                  <Badge className="ml-2 text-[10px] uppercase bg-red-600 border-none">
+                    Prioritaire
+                  </Badge>
+                )}
+              </p>
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
 
 /**
  * Saisie d'un ticket prioritaire : le ticket choisi devient immédiatement le
@@ -395,6 +506,15 @@ function BlockQueueList({
                         ? "Waiting"
                         : "Completed"}
                   </Badge>
+                  {num.status === "completed" &&
+                    getTicketStage(num) !== "done" && (
+                      <Badge
+                        variant="outline"
+                        className="w-fit text-[10px] uppercase font-bold py-0.5 rounded-md mb-3"
+                      >
+                        → {STAGE_LABELS[getTicketStage(num)].fr}
+                      </Badge>
+                    )}
                   {num.status === "waiting" && num.priorityAt && (
                     <Badge className="w-fit text-[10px] uppercase font-bold py-0.5 rounded-md border-none mb-3 bg-red-600">
                       Prioritaire
@@ -428,22 +548,22 @@ export default function AdminPage() {
   const [newNumberA, setNewNumberA] = useState({ start: "", end: "" });
   const [newNumberB, setNewNumberB] = useState({ start: "", end: "" });
   const queueNumbers = useQueueNumbers();
-  // Tickets archivés lors des resets : conservés pour les statistiques
-  const queueHistory = useQueueHistory();
   const currentState = useQueueState();
   const users = useUsers();
   const assistants = users.filter((u) => u.role === "assistant");
   const dispatchers = users.filter((u) => u.role === "dispatching");
+  const radiologyStaff = users.filter((u) => u.role === "radiology");
+  const laboratoryStaff = users.filter((u) => u.role === "laboratory");
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<"dashboard" | "analytics">(
     "dashboard",
   );
+  // Tickets archivés lors des resets : lus seulement si les stats sont ouvertes
+  const queueHistory = useQueueHistory(activeTab === "analytics");
   const [showAssistantDialog, setShowAssistantDialog] = useState(false);
 
   // Rôle par défaut mis à "assistant" lors de la création
-  const [newAccountRole, setNewAccountRole] = useState<
-    "assistant" | "dispatching"
-  >("assistant");
+  const [newAccountRole, setNewAccountRole] = useState<StaffRole>("assistant");
   const [newAssistant, setNewAssistant] = useState({
     email: "",
     password: "",
@@ -457,7 +577,7 @@ export default function AdminPage() {
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [editForm, setEditForm] = useState({
     name: "",
-    role: "assistant" as "assistant" | "dispatching",
+    role: "assistant" as StaffRole,
     block: "block a" as Block,
     startNumber: "",
     color: "",
@@ -507,12 +627,13 @@ export default function AdminPage() {
       return;
     }
 
+    // Numéros encore dans le circuit (enregistrement, radiologie ou labo)
     const existingInSameBlock = queueNumbers.filter(
       (n) =>
         n.block === block &&
         n.number >= start &&
         n.number <= end &&
-        n.status !== "completed",
+        isTicketInCircuit(n),
     );
     if (existingInSameBlock.length > 0) {
       toast({
@@ -523,13 +644,16 @@ export default function AdminPage() {
     }
 
     const otherBlock = block === "block a" ? "block b" : "block a";
+    // Conflit "déplaçable" : seulement les tickets encore à l'enregistrement.
+    // Un ticket déjà en Radiologie / Laboratoire n'est jamais supprimé ici ;
+    // son numéro est simplement ignoré (voir addNumbersToBlock).
     const conflictingNumbers = queueNumbers
       .filter(
         (n) =>
           n.block === otherBlock &&
           n.number >= start &&
           n.number <= end &&
-          n.status !== "completed",
+          getTicketStage(n) === "registration",
       )
       .map((n) => n.number);
 
@@ -560,7 +684,7 @@ export default function AdminPage() {
       for (let num = start; num <= end; num++) {
         if (skipNumbers.includes(num)) continue;
         const alreadyExists = queueNumbers.some(
-          (n) => n.number === num && n.status !== "completed",
+          (n) => n.number === num && isTicketInCircuit(n),
         );
         if (alreadyExists) continue;
         await addNumberToQueue(num, block);
@@ -602,7 +726,7 @@ export default function AdminPage() {
           n.block === otherBlock &&
           n.number >= start &&
           n.number <= end &&
-          n.status !== "completed",
+          getTicketStage(n) === "registration",
       );
 
       for (const item of conflictingItems) {
@@ -615,9 +739,9 @@ export default function AdminPage() {
 
       let added = 0;
       for (let num = start; num <= end; num++) {
+        // Ignore aussi les numéros encore en Radiologie / Laboratoire
         const alreadyExists = remainingNumbers.some(
-          (n) =>
-            n.number === num && n.block === block && n.status !== "completed",
+          (n) => n.number === num && isTicketInCircuit(n),
         );
         if (!alreadyExists) {
           await addNumberToQueue(num, block);
@@ -696,7 +820,7 @@ export default function AdminPage() {
     setEditingUser(account);
     setEditForm({
       name: account.name,
-      role: account.role === "dispatching" ? "dispatching" : "assistant",
+      role: account.role === "admin" ? "assistant" : account.role,
       block:
         (account.block || "block a").toLowerCase() === "block b"
           ? "block b"
@@ -762,7 +886,7 @@ export default function AdminPage() {
   async function handleReset() {
     if (
       confirm(
-        "Are you sure? This will clear the queue for both blocks. Statistics are kept.",
+        "Are you sure? This will clear every queue (both registration blocks, radiology and laboratory). Statistics are kept.",
       )
     ) {
       try {
@@ -1014,6 +1138,8 @@ export default function AdminPage() {
               </CardContent>
             </Card>
 
+            <StageOverview queueNumbers={queueNumbers} />
+
             {/* Priorité — admin et dispatching */}
             <PriorityPanel queueNumbers={queueNumbers} />
 
@@ -1049,7 +1175,7 @@ export default function AdminPage() {
                         <div className="space-y-2">
                           <Label>Account Role</Label>
                           <div className="flex gap-2">
-                            {(["assistant", "dispatching"] as const).map(
+                            {STAFF_ROLES.map(
                               (r) => (
                                 <button
                                   key={r}
@@ -1061,7 +1187,7 @@ export default function AdminPage() {
                                       : "bg-white text-slate-500 border-slate-200"
                                   }`}
                                 >
-                                  {r}
+                                  {ROLE_LABELS[r]}
                                 </button>
                               ),
                             )}
@@ -1198,6 +1324,18 @@ export default function AdminPage() {
                         list: dispatchers,
                         empty: "No dispatching accounts yet",
                       },
+                      {
+                        title: "Radiologie",
+                        accent: "text-orange-600",
+                        list: radiologyStaff,
+                        empty: "Aucun poste radiologie",
+                      },
+                      {
+                        title: "Laboratoire",
+                        accent: "text-emerald-600",
+                        list: laboratoryStaff,
+                        empty: "Aucun poste laboratoire",
+                      },
                     ].map((group) => (
                       <div key={group.title}>
                         <h4
@@ -1247,7 +1385,7 @@ export default function AdminPage() {
                   <div className="space-y-2">
                     <Label>Account Role</Label>
                     <div className="flex gap-2">
-                      {(["assistant", "dispatching"] as const).map((r) => (
+                      {STAFF_ROLES.map((r) => (
                         <button
                           key={r}
                           type="button"
@@ -1258,7 +1396,7 @@ export default function AdminPage() {
                               : "bg-white text-slate-500 border-slate-200"
                           }`}
                         >
-                          {r}
+                          {ROLE_LABELS[r]}
                         </button>
                       ))}
                     </div>
