@@ -9,11 +9,7 @@ import {
   formatNumberToCode,
 } from "@/lib/queue-service";
 import { STAGE_LABELS, getTicketStage } from "@/lib/stages";
-import {
-  useQueueHistory,
-  useQueueNumbers,
-  useUsers,
-} from "@/lib/queue-hooks";
+import { useQueueHistory, useQueueNumbers, useUsers } from "@/lib/queue-hooks";
 import { signOut } from "@/lib/auth-service";
 import { useAuth } from "@/lib/auth-context";
 import { Button } from "@/components/ui/button";
@@ -87,8 +83,7 @@ export default function AssistantPage() {
     ? blockNumbers
         .filter((n) => n.status === "current" && n.assistantId === user.id)
         .sort(
-          (a, b) =>
-            (b.calledAt?.getTime() ?? 0) - (a.calledAt?.getTime() ?? 0),
+          (a, b) => (b.calledAt?.getTime() ?? 0) - (a.calledAt?.getTime() ?? 0),
         )[0]
     : undefined;
   const myCurrentCalledAt = myCurrentTicket?.calledAt?.getTime() ?? null;
@@ -382,7 +377,7 @@ export default function AssistantPage() {
                         ? "No Tickets Waiting"
                         : "Call Next Client"}
                   </Button>
-                  {myCurrentTicket && (
+                  {/* {myCurrentTicket && (
                     <Button
                       onClick={handleCompleteCurrent}
                       disabled={isCalling}
@@ -393,7 +388,7 @@ export default function AssistantPage() {
                       Terminer {formatNumberToCode(myCurrentTicket.number)} →{" "}
                       {STAGE_LABELS.radiology.fr}
                     </Button>
-                  )}
+                  )} */}
                 </CardContent>
               </Card>
             </div>
@@ -499,11 +494,12 @@ export default function AssistantPage() {
                                     {formatDuration(num.serviceDurationSeconds)}
                                   </span>
                                 )}
-                                {isCurrent && num.id === myCurrentTicket?.id && (
-                                  <span className="text-[11px] text-blue-500 tabular-nums font-semibold">
-                                    {formatDuration(elapsedSeconds)}
-                                  </span>
-                                )}
+                                {isCurrent &&
+                                  num.id === myCurrentTicket?.id && (
+                                    <span className="text-[11px] text-blue-500 tabular-nums font-semibold">
+                                      {formatDuration(elapsedSeconds)}
+                                    </span>
+                                  )}
                                 {isWaiting && (
                                   <Button
                                     size="icon"
